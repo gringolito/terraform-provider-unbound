@@ -1,0 +1,68 @@
+version: "2"
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - depguard
+    - errorlint
+    - forcetypeassert
+    - gochecknoinits
+    - gocritic
+    - godox
+    - gosec
+    - iface
+    - misspell
+    - modernize
+    - nilerr
+    - noctx
+    - prealloc
+    - predeclared
+    - reassign
+    - testifylint
+    - testpackage
+    - tparallel
+    - unconvert
+    - unparam
+    - usetesting
+    - wsl_v5
+  settings:
+    depguard:
+      rules:
+        framework:
+          list-mode: lax
+          deny:
+            - pkg: github.com/hashicorp/terraform-plugin-sdk/v2
+              desc: use terraform-plugin-framework, and terraform-plugin-testing in tests
+        logging:
+          list-mode: lax
+          files:
+            - "!$test"
+            - "!**/main.go"
+          deny:
+            - pkg: log$
+              desc: use tflog, which Terraform filters by level and masks secrets in
+            - pkg: log/slog
+              desc: use tflog, which Terraform filters by level and masks secrets in
+        client:
+          list-mode: lax
+          files:
+            - "**/internal/client/*.go"
+            - "**/internal/client/**/*.go"
+          deny:
+            - pkg: github.com/hashicorp/terraform-plugin-framework
+              desc: the client doesn't know about Terraform types; convert them in internal/provider
+  exclusions:
+    generated: strict
+formatters:
+  enable:
+    - gofmt
+    - gofumpt
+    - goimports
+  settings:
+    gofumpt:
+      module-path: github.com/gringolito/terraform-provider-unbound
+    goimports:
+      local-prefixes:
+        - github.com/gringolito/terraform-provider-unbound
+  exclusions:
+    generated: strict
