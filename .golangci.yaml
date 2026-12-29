@@ -46,11 +46,11 @@ linters:
         client:
           list-mode: lax
           files:
-            - "**/internal/client/*.go"
-            - "**/internal/client/**/*.go"
+            - "**/client/*.go"
+            - "**/client/**/*.go"
           deny:
             - pkg: github.com/hashicorp/terraform-plugin-framework
-              desc: the client doesn't know about Terraform types; convert them in internal/provider
+              desc: the client doesn't know about Terraform types; convert them in provider
   exclusions:
     generated: strict
 formatters:

@@ -98,6 +98,11 @@ Terraform. The last one plans before it applies, and expects the change in the p
 Tests that run in parallel use their own zones and networks. A test that changes something the whole
 resolver shares, such as a server option, doesn't run in parallel with others on that resolver.
 
+### Tests run with the race detector
+
+The everyday test command is `go test -race ./...`, on a developer's machine and in CI. Keep the
+tests that need no server fast enough for that.
+
 ### Moved tests keep their assertions
 
 When code moves, its tests move with it and keep every assertion. They can be strengthened in the
@@ -135,11 +140,14 @@ func TestTimeout(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 
-		time.Sleep(2 * time.Second) // instant: the fake clock advances once every goroutine blocks
+		synctest.Sleep(2 * time.Second) // instant: advances the fake clock, then waits for it to settle
 		require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
 	})
 }
 ```
+
+HTTP code tested this way talks to `httptest.NewTestServer`, which runs in memory. A real socket
+keeps the fake clock from advancing.
 
 ### Large fixtures live in `testdata`
 
@@ -180,12 +188,46 @@ func loadConfig(path string) (Config, error) {
 }
 ```
 
+### Code has to be needed
+
+Before writing something new, stop at the first of these that solves the problem: leaving it out,
+code already in this repository, the standard library, the Go toolchain or the platform, a module
+already in `go.mod`. Write what remains in its smallest form, without a factory for one type or a
+setting that nobody changes.
+
+This shortens the solution and leaves the checks alone. Validation of outside input, error handling,
+cleanup and tests stay.
+
+When the small version has a known limit, a comment says so where the limit is:
+
+```go
+// yagni: fetches the whole list to find one entry; look it up by name if refreshes get slow.
+```
+
+### Fixes go where every caller passes
+
+A bug report names one path to the problem. Look at every caller of the function before changing it.
+One fix in the shared code also covers the callers nobody reported, which a guard at the reported
+call site doesn't.
+
+### Packages are flat and named for what they do
+
+`main.go` sits at the root, next to `client/` and `provider/`. There is no `internal/`, because the
+provider is a program and not a library. A new package sits one level deep, has a purpose that fits
+in one sentence, and doesn't know who calls it. Layers such as `service/` and catch-alls such as
+`utils/` don't qualify. Imports point one way: `provider` imports `client`, and nothing imports
+`provider` except `main`.
+
+When a package is split, state moves together with the mutex that guards it and the tests that cover
+it. If the new package can't be tested on its own, the split isn't finished.
+Tests can't import `package main`, so it holds only the code that starts the program.
+
 ### The client knows nothing about Terraform
 
-`internal/client` speaks the server's protocol with plain Go types and returns errors.
-`internal/provider` converts between those types and Terraform's, and turns errors into diagnostics.
-`depguard` stops the client from importing the framework; review checks that protocol details, such
-as paths and status codes, don't leak the other way.
+`client` speaks the server's protocol with plain Go types and returns errors. `provider` converts
+between those types and Terraform's, and turns errors into diagnostics. `depguard` stops the client
+from importing the framework; review checks that protocol details, such as paths and status codes,
+don't leak the other way.
 
 ### Zero values are ready to use
 
@@ -291,7 +333,10 @@ such as `ErrNotFound` when there is no match.
 Wrap an error with the operation that failed and the values that identify it:
 `client: create stub zone %s: %w`. The chain of wraps reads as the path to the failure, so it needs
 no stack trace. When a caller has to branch on a failure, return a sentinel or typed error it can
-match with `errors.Is` or `errors.As`.
+match with `errors.Is` or `errors.AsType`.
+
+Declare a sentinel once, at package level, and return that value or wrap it with `%w`. A caller
+can't match an `errors.New` written at the return site.
 
 ### Return errors, and report them once
 
@@ -310,6 +355,16 @@ ended. Fields shared by a run of entries go on the context with `tflog.SetField`
 
 Every call to the server takes the `ctx` Terraform passed in, so that an interrupted run stops
 waiting. The HTTP client also sets a timeout; `http.DefaultClient` has none.
+
+### Every goroutine has a way to stop
+
+Before starting a goroutine, know what ends it, usually a canceled `context.Context` or a closed
+channel.
+
+### Parallel work has a limit
+
+Work that fans out over a list uses `errgroup` with `SetLimit`, which bounds it and returns the
+first error. Don't write a worker pool or a semaphore for it.
 
 ### Channels move data, mutexes guard it
 
