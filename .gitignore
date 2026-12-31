@@ -1,0 +1,15 @@
+# Binaries and test output
+terraform-provider-unbound
+*.test
+*.out
+
+# Terraform
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.backup
+*.tfplan
+
+# Editors
+.idea/
+.vscode/
