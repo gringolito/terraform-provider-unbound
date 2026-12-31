@@ -114,12 +114,11 @@ func New(address, token string, opts ...Option) (*Client, error) {
 // do sends in, if not nil, and decodes a response with the wanted status into out, if not nil. It
 // escapes each segment, which must not be empty, "." or "..", because those would change the path.
 func (c *Client) do(ctx context.Context, method string, want int, in, out any, segments ...string) (err error) {
-	escaped := make([]string, len(segments))
-	for i, segment := range segments {
-		escaped[i] = url.PathEscape(segment)
+	target := c.base
+	for _, segment := range segments {
+		target = target.JoinPath(url.PathEscape(segment))
 	}
 
-	target := c.base.JoinPath(escaped...)
 	fields := map[string]any{"method": method, "path": target.EscapedPath()}
 
 	defer func() {
