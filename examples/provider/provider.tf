@@ -6,4 +6,15 @@ terraform {
   }
 }
 
-provider "unbound" {}
+# An ephemeral variable stays out of the state and saved plans. It needs Terraform 1.10 or later.
+variable "unbound_token" {
+  type      = string
+  ephemeral = true
+  default   = null # falls back to the UNBOUND_TOKEN environment variable
+}
+
+provider "unbound" {
+  address        = "https://resolver.example.com:8443"
+  token          = var.unbound_token
+  ca_certificate = file("${path.module}/ca.pem")
+}

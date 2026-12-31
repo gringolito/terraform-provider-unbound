@@ -1,3 +1,6 @@
+OPENAPI_COMMIT := d905f7100cf5405aeedae589c4e33ec874a1538e
+OPENAPI_URL := https://raw.githubusercontent.com/gringolito/unbound-manager/$(OPENAPI_COMMIT)/api/openapi.yaml
+
 default: fmt lint install generate
 
 build:
@@ -29,4 +32,10 @@ unit-tests:
 testacc:
 	TF_ACC=1 go test -v -race -count=1 -timeout=20m ./...
 
-.PHONY: default build install lint generate check-generate fmt unit-tests testacc
+update-openapi:
+	curl -fsSL -o testserver/openapi.yaml $(OPENAPI_URL)
+
+check-openapi:
+	curl -fsSL $(OPENAPI_URL) | diff testserver/openapi.yaml -
+
+.PHONY: default build install lint generate check-generate fmt unit-tests testacc update-openapi check-openapi
