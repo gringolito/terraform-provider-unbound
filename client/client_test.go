@@ -73,7 +73,8 @@ func TestCreateExistingStubZone(t *testing.T) {
 
 	_, err = c.CreateStubZone(t.Context(), zone)
 	require.ErrorIs(t, err, client.ErrAlreadyExists)
-	assert.EqualError(t, err, "client: create stub zone twice.example: The entry is already declared.")
+	assert.EqualError(t, err, "client: create stub zone twice.example: The entry is already declared.\n"+
+		"File: /etc/unbound/unbound-manager.d/stub-zones.conf")
 }
 
 func TestRejectedToken(t *testing.T) {
@@ -110,7 +111,7 @@ func startPlain(t *testing.T, handler http.HandlerFunc) *client.Client {
 	server.StartTLS()
 	t.Cleanup(server.Close)
 
-	return newClient(t, server.URL, ca, "token")
+	return newClient(t, server.URL, ca, "s3cret")
 }
 
 func TestAnswersFromSomethingElse(t *testing.T) {
@@ -176,6 +177,84 @@ func TestNewRefusesBadSettings(t *testing.T) {
 			_, err := client.New(test.address, test.token)
 			require.ErrorIs(t, err, test.want)
 			assert.NotContains(t, err.Error(), "s3cret")
+		})
+	}
+}
+
+func TestRefusalReasons(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{
+			name: "invalid input", status: http.StatusBadRequest,
+			body: `{"code":"invalid_input","detail":"The request has invalid values.","errors":[
+				{"field":"/addresses/0","message":"Not an IP address."},{"field":"","message":"Bad s3cret."},
+				{"field":"/s3cret","message":"Unknown."}]}`,
+			want: "The request has invalid values.\n  /addresses/0: Not an IP address.\n  Bad (redacted).\n" +
+				"  /(redacted): Unknown.",
+		},
+		{
+			name: "rejected by Unbound", status: http.StatusUnprocessableEntity,
+			body: `{"code":"change_rejected","detail":"Unbound rejected the change.","requestId":"4f9c",
+				"unboundOutput":["unbound.conf:12: error: bad local-zone type","read unbound.conf failed"]}`,
+			want: "Unbound rejected the change.\nUnbound's message:\n" +
+				"  unbound.conf:12: error: bad local-zone type\n  read unbound.conf failed",
+		},
+		{
+			name: "rejected without a message", status: http.StatusUnprocessableEntity,
+			body: `{"code":"change_rejected","detail":"Unbound rejected the change.","unboundOutput":[]}`,
+			want: "Unbound rejected the change.\nUnbound gave no message.",
+		},
+		{
+			name: "overridden option", status: http.StatusConflict,
+			body: `{"code":"already_exists","detail":"A declaration elsewhere overrides the option.",
+				"file":"/etc/unbound/tuning.conf","option":"num-threads","requestId":"4f9c"}`,
+			want: "A declaration elsewhere overrides the option.\n" +
+				"File: /etc/unbound/tuning.conf\nOption: num-threads",
+		},
+		{
+			name: "missing scope", status: http.StatusForbidden,
+			body: `{"code":"missing_scope","detail":"The operation isn't allowed.","scope":"unbound:write"}`,
+			want: "The operation isn't allowed.\nMissing scope: unbound:write",
+		},
+		{
+			name: "unreadable configuration", status: http.StatusInternalServerError,
+			body: `{"code":"unreadable_configuration","detail":"A configuration file can't be read.",
+				"file":"/etc/unbound/stub-zones.conf","requestId":"4f9c"}`,
+			want: "A configuration file can't be read.\nFile: /etc/unbound/stub-zones.conf",
+		},
+		{
+			name: "internal error", status: http.StatusInternalServerError,
+			body: `{"code":"internal_error","detail":"The service failed to handle the request.",
+				"requestId":"4f9c-s3cret"}`,
+			want: "The service failed to handle the request.\nRequest ID: 4f9c-(redacted)",
+		},
+		{
+			name: "token echoed back", status: http.StatusUnprocessableEntity,
+			body: `{"code":"change_rejected","detail":"Refused s3cret.","file":"/s3cret","option":"s3cret",
+				"scope":"s3cret","unboundOutput":["Authorization: Bearer s3cret"]}`,
+			want: "Refused (redacted).\nFile: /(redacted)\nOption: (redacted)\nMissing scope: (redacted)\n" +
+				"Unbound's message:\n  Authorization: Bearer (redacted)",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			c := startPlain(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(test.status)
+				_, _ = io.WriteString(w, test.body)
+			})
+
+			_, err := c.FindStubZone(t.Context(), "corp.example")
+			require.EqualError(t, err, "client: read stub zone corp.example: "+test.want)
 		})
 	}
 }

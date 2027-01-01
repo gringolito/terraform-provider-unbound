@@ -23,6 +23,15 @@ func (s *Server) handleStubZones(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/stub-zones/{zoneName}", s.deleteStubZone)
 }
 
+// DeclareStubZone declares a zone in a file the service doesn't own, so it isn't listed and can't
+// be created. The name is in canonical form.
+func (s *Server) DeclareStubZone(name, file string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.declaredStubZones[name] = file
+}
+
 func (s *Server) createStubZone(w http.ResponseWriter, r *http.Request) {
 	var zone stubZone
 
@@ -42,12 +51,17 @@ func (s *Server) createStubZone(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, exists := s.stubZones[name]; exists {
+	file, declared := s.declaredStubZones[name]
+	if _, managed := s.stubZones[name]; managed {
+		file, declared = "/etc/unbound/unbound-manager.d/stub-zones.conf", true
+	}
+
+	if declared {
 		fail(w, problem{
 			Status: http.StatusConflict,
 			Code:   "already_exists",
 			Detail: "The entry is already declared.",
-			File:   "/etc/unbound/unbound-manager.d/stub-zones.conf",
+			File:   file,
 		})
 
 		return

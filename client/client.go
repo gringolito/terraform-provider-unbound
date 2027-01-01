@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"time"
@@ -29,18 +31,43 @@ var (
 )
 
 const (
-	codeNotFound      = "not_found"
-	codeAlreadyExists = "already_exists"
+	codeNotFound       = "not_found"
+	codeAlreadyExists  = "already_exists"
+	codeChangeRejected = "change_rejected"
+	codeInternalError  = "internal_error"
 
-	requestTimeout = time.Minute
+	readTimeout = time.Minute
+	// The service ends a request that changes something after 4.5 minutes, so its answer arrives first.
+	changeTimeout = 5 * time.Minute
+	// Together these are how long an unreachable service takes to fail. Behind a proxy that doesn't
+	// answer CONNECT, net/http's own limit of one minute applies.
+	dialTimeout      = 10 * time.Second
+	handshakeTimeout = 20 * time.Second
 )
 
-// Error is a request that the service answered with a failure.
+// Error is a request that the service answered with a failure. Its message has everything the
+// service said about the reason.
 type Error struct {
 	Status int
-	// Code and Detail are empty when the answer isn't one the API defines.
-	Code   string `json:"code"`
-	Detail string `json:"detail"`
+	// The other fields are empty when the answer isn't one the API defines, or doesn't have them.
+	Code      string `json:"code"`
+	Detail    string `json:"detail"`
+	RequestID string `json:"requestId"`
+	// File declares or overrides the entry, or can't be read.
+	File string `json:"file"`
+	// Option is the server option that File overrides.
+	Option string `json:"option"`
+	// Scope is the one the token lacks.
+	Scope         string       `json:"scope"`
+	UnboundOutput []string     `json:"unboundOutput"`
+	Errors        []InputError `json:"errors"`
+}
+
+// InputError is a value of a request that the service refused.
+type InputError struct {
+	// Field is a path parameter's name or a JSON Pointer into the body, and empty for the whole body.
+	Field   string `json:"field"`
+	Message string `json:"message"`
 }
 
 func (e *Error) Error() string {
@@ -48,7 +75,59 @@ func (e *Error) Error() string {
 		return fmt.Sprintf("unexpected response: %d %s", e.Status, http.StatusText(e.Status))
 	}
 
-	return e.Detail
+	var message strings.Builder
+
+	message.WriteString(e.Detail)
+
+	for _, field := range []struct{ label, value string }{
+		{"File", e.File}, {"Option", e.Option}, {"Missing scope", e.Scope},
+	} {
+		if field.value != "" {
+			fmt.Fprintf(&message, "\n%s: %s", field.label, field.value)
+		}
+	}
+
+	for _, invalid := range e.Errors {
+		if invalid.Field == "" {
+			fmt.Fprintf(&message, "\n  %s", invalid.Message)
+		} else {
+			fmt.Fprintf(&message, "\n  %s: %s", invalid.Field, invalid.Message)
+		}
+	}
+
+	if e.Code == codeChangeRejected {
+		if len(e.UnboundOutput) == 0 {
+			message.WriteString("\nUnbound gave no message.")
+		} else {
+			// Indented to keep each of Unbound's lines whole.
+			message.WriteString("\nUnbound's message:\n  " + strings.Join(e.UnboundOutput, "\n  "))
+		}
+	}
+
+	// Only an internal error is one the service asks people to report.
+	if e.Code == codeInternalError && e.RequestID != "" {
+		message.WriteString("\nRequest ID: " + e.RequestID)
+	}
+
+	return message.String()
+}
+
+// redact removes secret from the text the service sent, in case it repeats the request.
+func (e *Error) redact(secret string) {
+	hide := func(text *string) { *text = strings.ReplaceAll(*text, secret, "(redacted)") }
+
+	for _, text := range []*string{&e.Detail, &e.RequestID, &e.File, &e.Option, &e.Scope} {
+		hide(text)
+	}
+
+	for i := range e.UnboundOutput {
+		hide(&e.UnboundOutput[i])
+	}
+
+	for i := range e.Errors {
+		hide(&e.Errors[i].Field)
+		hide(&e.Errors[i].Message)
+	}
 }
 
 // Is matches on the code and not the status alone, so that a wrong address that answers 404 isn't
@@ -69,6 +148,7 @@ type Client struct {
 	base  *url.URL
 	token string
 	roots *x509.CertPool
+	dial  func(ctx context.Context, network, address string) (net.Conn, error)
 	http  *http.Client
 }
 
@@ -92,17 +172,23 @@ func New(address, token string, opts ...Option) (*Client, error) {
 		return nil, ErrInvalidToken
 	}
 
-	c := &Client{base: parsed.JoinPath("api/v1"), token: token}
+	c := &Client{base: parsed.JoinPath("api/v1"), token: token, dial: (&net.Dialer{}).DialContext}
 	for _, opt := range opts {
 		opt(c)
 	}
 
 	c.http = &http.Client{
-		Timeout: requestTimeout,
 		Transport: &http.Transport{
-			Proxy:             http.ProxyFromEnvironment,
-			ForceAttemptHTTP2: true,
-			TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: c.roots},
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+				ctx, cancel := context.WithTimeout(ctx, dialTimeout)
+				defer cancel()
+
+				return c.dial(ctx, network, address)
+			},
+			TLSHandshakeTimeout: handshakeTimeout,
+			ForceAttemptHTTP2:   true,
+			TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: c.roots},
 		},
 		// The API doesn't redirect, and following one could send the token somewhere else.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -140,7 +226,22 @@ func (c *Client) do(ctx context.Context, method string, want int, in, out any, s
 		body = bytes.NewReader(encoded)
 	}
 
-	request, err := http.NewRequestWithContext(ctx, method, target.String(), body)
+	timeout := readTimeout
+	if method != http.MethodGet {
+		timeout = changeTimeout
+	}
+
+	timed, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	sent := false
+	traced := httptrace.WithClientTrace(timed, &httptrace.ClientTrace{
+		// A connection that was dead before anything was written is replaced, which starts over.
+		GetConn: func(string) { sent = false },
+		GotConn: func(httptrace.GotConnInfo) { sent = true },
+	})
+
+	request, err := http.NewRequestWithContext(traced, method, target.String(), body)
 	if err != nil {
 		return err
 	}
@@ -153,6 +254,10 @@ func (c *Client) do(ctx context.Context, method string, want int, in, out any, s
 
 	response, err := c.http.Do(request)
 	if err != nil {
+		if sent {
+			return unanswered(method, err)
+		}
+
 		return err
 	}
 
@@ -165,6 +270,7 @@ func (c *Client) do(ctx context.Context, method string, want int, in, out any, s
 		// An answer that isn't a problem document leaves Code and Detail empty.
 		_ = json.NewDecoder(response.Body).Decode(failure)
 		failure.Status = response.StatusCode
+		failure.redact(c.token)
 
 		return failure
 	}
@@ -174,8 +280,23 @@ func (c *Client) do(ctx context.Context, method string, want int, in, out any, s
 	}
 
 	if err := json.NewDecoder(response.Body).Decode(out); err != nil {
-		return fmt.Errorf("decode response: %w", err)
+		return unanswered(method, fmt.Errorf("decode response: %w", err))
 	}
 
 	return nil
+}
+
+// unanswered adds what the caller can't know about a request whose answer didn't arrive.
+func unanswered(method string, err error) error {
+	if method == http.MethodGet {
+		return err
+	}
+
+	advice := "The next plan shows the real state."
+	// A plan doesn't look for entries that aren't in the state, so it shows a created one as new.
+	if method == http.MethodPost {
+		advice = "If the entry was created, import it: the next plan still shows it as new."
+	}
+
+	return fmt.Errorf("%w\nNo complete answer came back, so the change may still have been made. %s", err, advice)
 }

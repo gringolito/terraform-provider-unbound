@@ -3,11 +3,13 @@ package provider_test
 import (
 	"archive/zip"
 	"cmp"
+	"crypto/rand"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -95,6 +97,43 @@ func (w workspace) unzip(t *testing.T, name string) string {
 	return content.String()
 }
 
+func buildProvider(t *testing.T) string {
+	t.Helper()
+
+	binaries := t.TempDir()
+	build := exec.CommandContext(t.Context(), "go", "build", //nolint:gosec // Test input.
+		"-o", filepath.Join(binaries, "terraform-provider-unbound"), "github.com/gringolito/terraform-provider-unbound")
+	output, err := build.CombinedOutput()
+	require.NoError(t, err, string(output))
+
+	return binaries
+}
+
+// cliConfig is a configuration for a workspace, where the token comes from UNBOUND_TOKEN or the
+// token variable.
+func (s service) cliConfig(resources string) string {
+	return `
+terraform {
+  required_providers {
+    unbound = { source = "gringolito/unbound" }
+  }
+}
+
+variable "token" {
+  type      = string
+  ephemeral = true
+  default   = null
+}
+
+provider "unbound" {
+  address        = "` + s.address + `"
+  token          = var.token
+  ca_certificate = <<-EOT
+` + s.ca + `EOT
+}
+` + resources
+}
+
 func TestAccTokenStaysSecret(t *testing.T) {
 	t.Parallel()
 
@@ -102,11 +141,7 @@ func TestAccTokenStaysSecret(t *testing.T) {
 		t.Skip("acceptance tests run when TF_ACC is set")
 	}
 
-	binaries := t.TempDir()
-	build := exec.CommandContext(t.Context(), "go", "build", //nolint:gosec // Test input.
-		"-o", filepath.Join(binaries, "terraform-provider-unbound"), "github.com/gringolito/terraform-provider-unbound")
-	output, err := build.CombinedOutput()
-	require.NoError(t, err, string(output))
+	binaries := buildProvider(t)
 
 	for _, source := range []struct{ name, variable string }{
 		{name: "environment variable", variable: "UNBOUND_TOKEN"},
@@ -123,26 +158,7 @@ func TestAccTokenStaysSecret(t *testing.T) {
 func testTokenStaysSecret(t *testing.T, binaries, variable string) {
 	server := newService(t)
 	config := func(addresses ...string) string {
-		return `
-terraform {
-  required_providers {
-    unbound = { source = "gringolito/unbound" }
-  }
-}
-
-variable "token" {
-  type      = string
-  ephemeral = true
-  default   = null
-}
-
-provider "unbound" {
-  address        = "` + server.address + `"
-  token          = var.token
-  ca_certificate = <<-EOT
-` + server.ca + `EOT
-}
-` + stubZoneConfig("secret.example", addresses...)
+		return server.cliConfig(stubZoneConfig("secret.example", addresses...))
 	}
 	w := newWorkspace(t, binaries, config("192.0.2.53"), variable+"="+server.token)
 
@@ -194,6 +210,22 @@ provider "unbound" {
 	assert.Contains(t, refused, "The entry is already declared.")
 	assert.NotContains(t, refused, server.token, "output of a refused apply")
 
+	wrongToken := "wrong-token-" + rand.Text()
+
+	for _, other := range []struct{ token, reason string }{
+		// Terraform may wrap the sentence anywhere.
+		{token: wrongToken, reason: `isn't\s+valid`},
+		{token: server.readOnlyToken, reason: `Missing scope: unbound:write`},
+	} {
+		as := w
+		as.env = append(slices.Clone(w.env), variable+"="+other.token)
+
+		refused, err := as.terraform(t, "apply", "-auto-approve")
+		require.Error(t, err)
+		assert.Regexp(t, other.reason, refused)
+		assert.NotContains(t, refused, other.token, "output of a refused apply")
+	}
+
 	log := w.read(t, "terraform.log")
 	assert.Contains(t, log, "[TRACE]")
 
@@ -202,7 +234,11 @@ provider "unbound" {
 	}
 
 	// Not assert.NotContains, which would print the whole log.
-	if strings.Contains(log, server.token) {
-		t.Error("the token is in the log")
+	for _, token := range []struct{ name, value string }{
+		{"write", server.token}, {"wrong", wrongToken}, {"read-only", server.readOnlyToken},
+	} {
+		if strings.Contains(log, token.value) {
+			t.Errorf("the %s token is in the log", token.name)
+		}
 	}
 }
