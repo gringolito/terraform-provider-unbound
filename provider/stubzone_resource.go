@@ -185,8 +185,6 @@ func (r *stubZoneResource) ImportState(
 	resource.ImportStatePassthroughID(ctx, path.Root("name"), req, resp)
 }
 
-// plannedStubZone writes the addresses in their canonical form, because some accepted spellings, such
-// as "::2:3:4:5:6:7:8", don't match the pattern the API requires.
 func plannedStubZone(ctx context.Context, plan tfsdk.Plan) (client.StubZone, diag.Diagnostics) {
 	var model stubZoneModel
 
@@ -195,18 +193,9 @@ func plannedStubZone(ctx context.Context, plan tfsdk.Plan) (client.StubZone, dia
 		return client.StubZone{}, diags
 	}
 
-	var addresses []iptypes.IPAddress
+	zone := client.StubZone{Name: model.Name.ValueString()}
 
-	diags.Append(model.Addresses.ElementsAs(ctx, &addresses, false)...)
-
-	zone := client.StubZone{Name: model.Name.ValueString(), Addresses: make([]string, len(addresses))}
-
-	for i, address := range addresses {
-		parsed, parseDiags := address.ValueIPAddress()
-		diags.Append(parseDiags...)
-
-		zone.Addresses[i] = parsed.String()
-	}
+	diags.Append(model.Addresses.ElementsAs(ctx, &zone.Addresses, false)...)
 
 	return zone, diags
 }

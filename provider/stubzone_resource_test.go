@@ -47,7 +47,6 @@ func TestAccStubZone(t *testing.T) {
 		CheckDestroy:             server.hasStubZone(t, "renamed.example"),
 		Steps: []resource.TestStep{
 			{
-				// The API's address pattern refuses "::2:3:4:5:6:7:8", so the provider sends it in another form.
 				Config:           config("Lifecycle.Example.", "192.0.2.53", "2001:DB8:0:0::53", "::2:3:4:5:6:7:8"),
 				ConfigPlanChecks: expect(plancheck.ResourceActionCreate),
 				Check: resource.ComposeAggregateTestCheckFunc(
