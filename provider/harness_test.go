@@ -31,8 +31,11 @@ type service struct {
 	token   string
 	http    *http.Client
 
-	// failChanges only works with the test server.
-	failChanges func(bool)
+	// These only work with the test server.
+	readOnlyToken   string
+	failChanges     func(bool)
+	rejectChanges   func([]string)
+	declareStubZone func(name, file string)
 }
 
 func newService(t *testing.T) service {
@@ -47,7 +50,9 @@ func newService(t *testing.T) service {
 
 	return service{
 		address: server.URL, ca: server.CA, token: server.Token,
-		http: &http.Client{Transport: transport}, failChanges: server.FailChanges,
+		http: &http.Client{Transport: transport}, readOnlyToken: server.ReadOnlyToken,
+		failChanges: server.FailChanges, rejectChanges: server.RejectChanges,
+		declareStubZone: server.DeclareStubZone,
 	}
 }
 

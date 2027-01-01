@@ -56,7 +56,8 @@ func (p *unboundProvider) Schema(_ context.Context, _ provider.SchemaRequest, re
 				Optional: true,
 			},
 			"token": schema.StringAttribute{
-				MarkdownDescription: "Bearer token for the service, with the `unbound:write` scope to make changes. " +
+				MarkdownDescription: "Bearer token for the service. The `unbound:read` scope is enough to plan, " +
+					"and applying changes needs `unbound:write`. " +
 					"Defaults to the `" + tokenEnv + "` environment variable. Required, here or there. " +
 					"To keep it out of saved plans, use the environment variable or an " +
 					"[ephemeral variable](https://developer.hashicorp.com/terraform/language/values/variables#exclude-values-from-state).",

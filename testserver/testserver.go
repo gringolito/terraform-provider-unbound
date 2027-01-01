@@ -17,11 +17,15 @@ type Server struct {
 	URL   string
 	CA    string
 	Token string
+	// ReadOnlyToken has only the unbound:read scope.
+	ReadOnlyToken string
 
 	failChanges atomic.Bool
+	rejection   atomic.Pointer[[]string]
 
-	mu        sync.Mutex
-	stubZones map[string][]string
+	mu                sync.Mutex
+	stubZones         map[string][]string
+	declaredStubZones map[string]string
 }
 
 // Start runs a server until the test ends.
@@ -29,12 +33,15 @@ func Start(t testing.TB) *Server {
 	t.Helper()
 
 	ca, certificate := NewCA(t)
-	s := &Server{CA: ca, Token: "test-token-" + rand.Text(), stubZones: map[string][]string{}}
+	s := &Server{
+		CA: ca, Token: "test-token-" + rand.Text(), ReadOnlyToken: "test-read-token-" + rand.Text(),
+		stubZones: map[string][]string{}, declaredStubZones: map[string]string{},
+	}
 
 	mux := http.NewServeMux()
 	s.handleStubZones(mux)
 
-	server := httptest.NewUnstartedServer(Conform(t, s.authenticate(mux)))
+	server := httptest.NewUnstartedServer(Conform(t, s.guard(mux)))
 	server.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
 	server.StartTLS()
 	t.Cleanup(server.Close)
@@ -44,9 +51,12 @@ func Start(t testing.TB) *Server {
 	return s
 }
 
-func (s *Server) authenticate(next http.Handler) http.Handler {
+func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+s.Token {
+		authorization := r.Header.Get("Authorization")
+		readOnly := authorization == "Bearer "+s.ReadOnlyToken
+
+		if !readOnly && authorization != "Bearer "+s.Token {
 			fail(w, problem{
 				Status: http.StatusUnauthorized,
 				Code:   "unauthenticated",
@@ -56,12 +66,8 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			return
 		}
 
-		if r.Method != http.MethodGet && s.failChanges.Load() {
-			fail(w, problem{
-				Status: http.StatusInternalServerError,
-				Code:   "internal_error",
-				Detail: "The service failed to handle the request.",
-			})
+		if refusal, refused := s.refusal(r.Method, readOnly); refused {
+			fail(w, refusal)
 
 			return
 		}
@@ -70,9 +76,55 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 	})
 }
 
+func (s *Server) refusal(method string, readOnly bool) (problem, bool) {
+	if method == http.MethodGet {
+		return problem{}, false
+	}
+
+	if readOnly {
+		return problem{
+			Status: http.StatusForbidden,
+			Code:   "missing_scope",
+			Detail: "The token lacks the scope unbound:write.",
+			Scope:  "unbound:write",
+		}, true
+	}
+
+	if s.failChanges.Load() {
+		return problem{
+			Status: http.StatusInternalServerError,
+			Code:   "internal_error",
+			Detail: "The service failed to handle the request.",
+		}, true
+	}
+
+	if output := s.rejection.Load(); output != nil {
+		return problem{
+			Status:        http.StatusUnprocessableEntity,
+			Code:          "change_rejected",
+			Detail:        "Unbound rejected the change.",
+			UnboundOutput: *output,
+		}, true
+	}
+
+	return problem{}, false
+}
+
 // FailChanges makes the server fail every request that changes something, while reads still work.
 func (s *Server) FailChanges(fail bool) {
 	s.failChanges.Store(fail)
+}
+
+// RejectChanges makes Unbound reject every change, giving output as its message, until called with
+// nil.
+func (s *Server) RejectChanges(output []string) {
+	if output == nil {
+		s.rejection.Store(nil)
+
+		return
+	}
+
+	s.rejection.Store(&output)
 }
 
 type problem struct {
@@ -83,6 +135,9 @@ type problem struct {
 	RequestID string       `json:"requestId"`
 	Errors    []inputError `json:"errors,omitempty"`
 	File      string       `json:"file,omitempty"`
+	Scope     string       `json:"scope,omitempty"`
+	// omitzero keeps an empty list, which a rejection without a message has.
+	UnboundOutput []string `json:"unboundOutput,omitzero"`
 }
 
 type inputError struct {
