@@ -20,8 +20,9 @@ type Server struct {
 
 	failChanges atomic.Bool
 
-	mu        sync.Mutex
-	stubZones map[string][]string
+	mu         sync.Mutex
+	stubZones  map[string][]string
+	localZones map[string]string
 }
 
 // Start runs a server until the test ends.
@@ -33,6 +34,8 @@ func Start(t testing.TB) *Server {
 
 	mux := http.NewServeMux()
 	s.handleStubZones(mux)
+	s.localZones = map[string]string{}
+	s.handleLocalZones(mux)
 
 	server := httptest.NewUnstartedServer(Conform(t, s.authenticate(mux)))
 	server.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
