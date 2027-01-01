@@ -3,7 +3,7 @@
 A Terraform provider for the configuration of an [Unbound](https://nlnetlabs.nl/projects/unbound/)
 DNS resolver.
 
-The provider manages stub zones, through the HTTPS API of
+The provider manages stub zones and access control rules, through the HTTPS API of
 [unbound-manager](https://github.com/gringolito/unbound-manager). The other settings are in the
 [open epics](https://github.com/gringolito/terraform-provider-unbound/issues?q=is%3Aissue+label%3Atype%3Aepic).
 The [documentation](docs/index.md) describes how to connect and what can be managed.
