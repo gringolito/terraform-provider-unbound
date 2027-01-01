@@ -1,12 +1,11 @@
 package provider_test
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -35,30 +34,11 @@ resource "unbound_local_zone" "test" {
 }`, name, zoneType)
 }
 
-func (s service) localZoneRequest(ctx context.Context, method, path string, body any) (*http.Response, error) {
-	var encoded bytes.Buffer
-	if body != nil {
-		if err := json.NewEncoder(&encoded).Encode(body); err != nil {
-			return nil, err
-		}
-	}
-
-	request, err := http.NewRequestWithContext(ctx, method, s.address+"/api/v1/local-zones"+path, &encoded)
-	if err != nil {
-		return nil, err
-	}
-
-	request.Header.Set("Authorization", "Bearer "+s.token)
-	request.Header.Set("Content-Type", "application/json")
-
-	return s.http.Do(request)
-}
-
 // sendLocalZone changes the server outside Terraform.
 func (s service) sendLocalZone(t *testing.T, method, path string, body any, want int) {
 	t.Helper()
 
-	response, err := s.localZoneRequest(t.Context(), method, path, body)
+	response, err := s.requestAPI(t.Context(), method, "/local-zones"+path, body)
 	require.NoError(t, err)
 
 	defer func() { _ = response.Body.Close() }()
@@ -72,7 +52,7 @@ func (s service) hasLocalZone(t *testing.T, name, zoneType string) resource.Test
 	t.Helper()
 
 	return func(*terraform.State) error {
-		response, err := s.localZoneRequest(t.Context(), http.MethodGet, "/"+name, nil)
+		response, err := s.requestAPI(t.Context(), http.MethodGet, "/local-zones/"+name, nil)
 		if err != nil {
 			return err
 		}
@@ -254,7 +234,7 @@ func TestAccLocalZoneAlreadyExists(t *testing.T) {
 			},
 			Config: server.config(localZoneConfig("taken.example", "static")),
 			ExpectError: regexp.MustCompile(
-				`(?s)Local zone taken\.example not created.*name\s+= "taken\.example".*The entry is already declared\.`),
+				`(?s)Local zone taken\.example not created.*name\s+= "taken\.example".*The\s+entry\s+is\s+already\s+declared\.`),
 		}},
 		CheckDestroy: server.hasLocalZone(t, "taken.example", "deny"),
 	})
@@ -443,4 +423,31 @@ func TestLocalZoneTypesFollowSpecification(t *testing.T) {
 	_, list, found := strings.Cut(refused.Diagnostics[0].Detail(), "Use one of: ")
 	require.True(t, found)
 	assert.ElementsMatch(t, specified, strings.Split(strings.TrimSuffix(list, "."), ", "))
+}
+
+// The documented pair, applied as written: a local zone and a stub zone with the same name.
+func TestAccLocalZoneExample(t *testing.T) {
+	t.Parallel()
+
+	example, err := os.ReadFile("../examples/resources/unbound_local_zone/resource.tf")
+	require.NoError(t, err)
+
+	server := newService(t)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: providerFactories,
+		CheckDestroy: resource.ComposeAggregateTestCheckFunc(
+			server.hasLocalZone(t, "ads.example.net", ""),
+			server.hasLocalZone(t, "168.192.in-addr.arpa", ""),
+			server.hasStubZone(t, "168.192.in-addr.arpa"),
+		),
+		Steps: []resource.TestStep{{
+			Config: server.config(string(example)),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				server.hasLocalZone(t, "ads.example.net", "always_nxdomain"),
+				server.hasLocalZone(t, "168.192.in-addr.arpa", "nodefault"),
+				server.hasStubZone(t, "168.192.in-addr.arpa", "192.0.2.53"),
+			),
+		}},
+	})
 }

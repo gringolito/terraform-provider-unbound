@@ -209,7 +209,6 @@ func setLocalZone(ctx context.Context, state *tfsdk.State, zone client.LocalZone
 	})
 }
 
-// localZoneType accepts the local zone types the API specification lists.
 type localZoneType struct{}
 
 func (localZoneType) Description(context.Context) string {
