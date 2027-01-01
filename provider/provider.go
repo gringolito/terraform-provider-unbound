@@ -151,7 +151,7 @@ func valueOrEnv(value types.String, env string) string {
 }
 
 func (p *unboundProvider) Resources(context.Context) []func() resource.Resource {
-	return []func() resource.Resource{newStubZoneResource}
+	return []func() resource.Resource{newStubZoneResource, newLocalZoneResource}
 }
 
 func (p *unboundProvider) DataSources(context.Context) []func() datasource.DataSource {
