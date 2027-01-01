@@ -14,7 +14,10 @@ import (
 func clearEnvironment(t *testing.T) {
 	t.Helper()
 
-	for _, name := range []string{"UNBOUND_ADDRESS", "UNBOUND_TOKEN", "UNBOUND_CA_CERTIFICATE"} {
+	for _, name := range []string{
+		"UNBOUND_ADDRESS", "UNBOUND_TOKEN", "UNBOUND_CA_CERTIFICATE",
+		"UNBOUND_CLIENT_CERTIFICATE", "UNBOUND_CLIENT_KEY",
+	} {
 		t.Setenv(name, "")
 	}
 }
