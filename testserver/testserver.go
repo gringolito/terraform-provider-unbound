@@ -4,6 +4,7 @@ package testserver
 import (
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -18,14 +19,42 @@ type Server struct {
 	CA    string
 	Token string
 
+	// ClientCertificate and ClientKey are set when the server requires a client certificate.
+	ClientCertificate string
+	ClientKey         string
+
 	failChanges atomic.Bool
 
 	mu        sync.Mutex
 	stubZones map[string][]string
 }
 
+// Option changes how Start runs the server.
+type Option func(testing.TB, *Server, *httptest.Server)
+
+// RequireClientCertificate refuses every connection without Server.ClientCertificate. It serves
+// HTTP/2, as unbound-manager does.
+func RequireClientCertificate() Option {
+	return func(t testing.TB, s *Server, server *httptest.Server) {
+		t.Helper()
+
+		var ca string
+
+		ca, s.ClientCertificate, s.ClientKey = NewClientCertificate(t)
+		server.TLS.ClientCAs = x509.NewCertPool()
+		server.TLS.ClientCAs.AppendCertsFromPEM([]byte(ca))
+		server.TLS.ClientAuth = tls.RequireAndVerifyClientCert
+		server.EnableHTTP2 = true
+	}
+}
+
+// MaxTLSVersion limits the versions the server speaks.
+func MaxTLSVersion(version uint16) Option {
+	return func(_ testing.TB, _ *Server, server *httptest.Server) { server.TLS.MaxVersion = version }
+}
+
 // Start runs a server until the test ends.
-func Start(t testing.TB) *Server {
+func Start(t testing.TB, opts ...Option) *Server {
 	t.Helper()
 
 	ca, certificate := NewCA(t)
@@ -36,6 +65,11 @@ func Start(t testing.TB) *Server {
 
 	server := httptest.NewUnstartedServer(Conform(t, s.authenticate(mux)))
 	server.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
+
+	for _, opt := range opts {
+		opt(t, s, server)
+	}
+
 	server.StartTLS()
 	t.Cleanup(server.Close)
 

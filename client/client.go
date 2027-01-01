@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-log/tflog"
@@ -69,7 +70,12 @@ type Client struct {
 	base  *url.URL
 	token string
 	roots *x509.CertPool
+	tls   *tls.Config
 	http  *http.Client
+
+	certificate          tls.Certificate
+	advice               string
+	certificateRequested atomic.Bool
 }
 
 type Option func(*Client)
@@ -97,12 +103,14 @@ func New(address, token string, opts ...Option) (*Client, error) {
 		opt(c)
 	}
 
+	c.tls = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: c.roots, GetClientCertificate: c.presentCertificate}
 	c.http = &http.Client{
 		Timeout: requestTimeout,
 		Transport: &http.Transport{
 			Proxy:             http.ProxyFromEnvironment,
 			ForceAttemptHTTP2: true,
-			TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: c.roots},
+			// Cloned, because HTTP/2 adds its protocols to the configuration it's given.
+			TLSClientConfig: c.tls.Clone(),
 		},
 		// The API doesn't redirect, and following one could send the token somewhere else.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -153,7 +161,7 @@ func (c *Client) do(ctx context.Context, method string, want int, in, out any, s
 
 	response, err := c.http.Do(request)
 	if err != nil {
-		return err
+		return c.explain(ctx, err)
 	}
 
 	defer func() { _ = response.Body.Close() }()

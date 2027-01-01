@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/stretchr/testify/require"
 
 	"github.com/gringolito/terraform-provider-unbound/provider"
 	"github.com/gringolito/terraform-provider-unbound/testserver"
@@ -31,22 +32,35 @@ type service struct {
 	token   string
 	http    *http.Client
 
+	clientCertificate string
+	clientKey         string
+
 	// failChanges only works with the test server.
 	failChanges func(bool)
 }
 
-func newService(t *testing.T) service {
+func newService(t *testing.T, opts ...testserver.Option) service {
 	t.Helper()
 
-	server := testserver.Start(t)
+	server := testserver.Start(t, opts...)
 	roots := x509.NewCertPool()
 	roots.AppendCertsFromPEM([]byte(server.CA))
 
-	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
+	config := &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+
+	if server.ClientCertificate != "" {
+		certificate, err := tls.X509KeyPair([]byte(server.ClientCertificate), []byte(server.ClientKey))
+		require.NoError(t, err)
+
+		config.Certificates = []tls.Certificate{certificate}
+	}
+
+	transport := &http.Transport{TLSClientConfig: config}
 	t.Cleanup(transport.CloseIdleConnections)
 
 	return service{
 		address: server.URL, ca: server.CA, token: server.Token,
+		clientCertificate: server.ClientCertificate, clientKey: server.ClientKey,
 		http: &http.Client{Transport: transport}, failChanges: server.FailChanges,
 	}
 }
@@ -57,8 +71,9 @@ provider "unbound" {
   address        = %q
   token          = %q
   ca_certificate = %q
-}
-%s`, s.address, s.token, s.ca, resources)
+%s%s}
+%s`, s.address, s.token, s.ca, attribute("client_certificate", s.clientCertificate),
+		attribute("client_key", s.clientKey), resources)
 }
 
 func stubZoneConfig(name string, addresses ...string) string {

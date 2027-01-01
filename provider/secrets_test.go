@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/gringolito/terraform-provider-unbound/testserver"
 )
 
 // workspace is a directory where the Terraform CLI runs a locally built provider, as a user would.
@@ -95,7 +97,7 @@ func (w workspace) unzip(t *testing.T, name string) string {
 	return content.String()
 }
 
-func TestAccTokenStaysSecret(t *testing.T) {
+func TestAccCredentialsStaySecret(t *testing.T) {
 	t.Parallel()
 
 	if os.Getenv("TF_ACC") == "" {
@@ -108,20 +110,45 @@ func TestAccTokenStaysSecret(t *testing.T) {
 	output, err := build.CombinedOutput()
 	require.NoError(t, err, string(output))
 
-	for _, source := range []struct{ name, variable string }{
-		{name: "environment variable", variable: "UNBOUND_TOKEN"},
-		{name: "ephemeral variable", variable: "TF_VAR_token"},
+	for _, source := range []struct{ name, token, key string }{
+		{name: "environment variables", token: "UNBOUND_TOKEN", key: "UNBOUND_CLIENT_KEY"}, //nolint:gosec // Variable names.
+		{name: "ephemeral variables", token: "TF_VAR_token", key: "TF_VAR_client_key"},     //nolint:gosec // Variable names.
 	} {
 		t.Run(source.name, func(t *testing.T) {
 			t.Parallel()
 
-			testTokenStaysSecret(t, binaries, source.variable)
+			testCredentialsStaySecret(t, binaries, source.token, source.key)
 		})
 	}
 }
 
-func testTokenStaysSecret(t *testing.T, binaries, variable string) {
-	server := newService(t)
+// secrets returns the token and every line of the key's base64, which a leak keeps whole even where
+// it escapes the line breaks.
+func secrets(t *testing.T, token, key string) []string {
+	t.Helper()
+
+	lines := strings.Split(strings.TrimSpace(key), "\n")
+	require.Greater(t, len(lines), 2)
+
+	return append(lines[1:len(lines)-1], token)
+}
+
+// assertSecret doesn't use assert.NotContains, which would print the secret and all that was searched.
+func assertSecret(t *testing.T, secrets []string, searched, where string) {
+	t.Helper()
+
+	for _, secret := range secrets {
+		if strings.Contains(searched, secret) {
+			t.Errorf("a credential is in the %s", where)
+
+			return
+		}
+	}
+}
+
+func testCredentialsStaySecret(t *testing.T, binaries, tokenVariable, keyVariable string) {
+	server := newService(t, testserver.RequireClientCertificate())
+	hidden := secrets(t, server.token, server.clientKey)
 	config := func(addresses ...string) string {
 		return `
 terraform {
@@ -136,15 +163,25 @@ variable "token" {
   default   = null
 }
 
+variable "client_key" {
+  type      = string
+  ephemeral = true
+  default   = null
+}
+
 provider "unbound" {
-  address        = "` + server.address + `"
-  token          = var.token
-  ca_certificate = <<-EOT
+  address            = "` + server.address + `"
+  token              = var.token
+  client_key         = var.client_key
+  ca_certificate     = <<-EOT
 ` + server.ca + `EOT
+  client_certificate = <<-EOT
+` + server.clientCertificate + `EOT
 }
 ` + stubZoneConfig("secret.example", addresses...)
 	}
-	w := newWorkspace(t, binaries, config("192.0.2.53"), variable+"="+server.token)
+	w := newWorkspace(t, binaries, config("192.0.2.53"),
+		tokenVariable+"="+server.token, keyVariable+"="+server.clientKey)
 
 	// Every place a user can see is searched after each command, so that a later one can't
 	// overwrite a leak.
@@ -153,7 +190,7 @@ provider "unbound" {
 
 		output, err := w.terraform(t, args...)
 		require.NoError(t, err, "terraform %s", args[0])
-		assert.NotContains(t, output, server.token, "output of terraform %s", args[0])
+		assertSecret(t, hidden, output, "output of terraform "+args[0])
 
 		return output
 	}
@@ -164,14 +201,14 @@ provider "unbound" {
 
 		plan := w.unzip(t, "tfplan")
 		assert.Contains(t, plan, "secret.example")
-		assert.NotContains(t, plan, server.token, "saved plan")
-		assert.NotContains(t, run("show", "-json", "tfplan"), server.token)
+		assertSecret(t, hidden, plan, "saved plan")
+		assertSecret(t, hidden, run("show", "-json", "tfplan"), "saved plan as JSON")
 
 		run("apply", "tfplan")
 
 		state := w.read(t, "terraform.tfstate")
 		assert.Contains(t, state, "secret.example")
-		assert.NotContains(t, state, server.token, "state")
+		assertSecret(t, hidden, state, "state")
 	}
 
 	apply()
@@ -192,7 +229,17 @@ provider "unbound" {
 	refused, err := w.terraform(t, "apply", "-auto-approve")
 	require.Error(t, err)
 	assert.Contains(t, refused, "The entry is already declared.")
-	assert.NotContains(t, refused, server.token, "output of a refused apply")
+	assertSecret(t, hidden, refused, "output of a refused apply")
+
+	// A key that isn't the certificate's is refused without being quoted.
+	_, _, otherKey := testserver.NewClientCertificate(t)
+	hidden = append(hidden, secrets(t, server.token, otherKey)...)
+	w.env = append(w.env, keyVariable+"="+otherKey)
+
+	invalid, err := w.terraform(t, "plan")
+	require.Error(t, err)
+	assert.Contains(t, invalid, "Invalid client key")
+	assertSecret(t, hidden, invalid, "output about an invalid key")
 
 	log := w.read(t, "terraform.log")
 	assert.Contains(t, log, "[TRACE]")
@@ -201,8 +248,5 @@ provider "unbound" {
 		assert.Contains(t, log, request, "the provider's own entries are in the log")
 	}
 
-	// Not assert.NotContains, which would print the whole log.
-	if strings.Contains(log, server.token) {
-		t.Error("the token is in the log")
-	}
+	assertSecret(t, hidden, log, "log")
 }

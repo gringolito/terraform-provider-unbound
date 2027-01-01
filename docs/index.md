@@ -31,6 +31,10 @@ provider "unbound" {
   address        = "https://resolver.example.com:8443"
   token          = var.unbound_token
   ca_certificate = file("${path.module}/ca.pem")
+
+  # Only for a service that requires a client certificate. The key comes from the
+  # UNBOUND_CLIENT_KEY environment variable, which keeps it out of saved plans.
+  client_certificate = file("${path.module}/client.pem")
 }
 ```
 
@@ -41,4 +45,6 @@ provider "unbound" {
 
 - `address` (String) HTTPS address of unbound-manager, such as `https://resolver.example.com:8443`. Defaults to the `UNBOUND_ADDRESS` environment variable. Required, here or there.
 - `ca_certificate` (String) Certificate of the private CA that issued the service's certificate, in PEM format. When set, only this CA is trusted. Defaults to the `UNBOUND_CA_CERTIFICATE` environment variable, and without either to the system's CAs.
+- `client_certificate` (String) Certificate to present to a service that requires one, in PEM format, followed by any intermediate certificates. It needs `client_key`. Defaults to the `UNBOUND_CLIENT_CERTIFICATE` environment variable, and without either none is presented.
+- `client_key` (String, Sensitive) Private key of `client_certificate`, in PEM format and without a passphrase. Defaults to the `UNBOUND_CLIENT_KEY` environment variable. To keep it out of saved plans, use the environment variable or an [ephemeral variable](https://developer.hashicorp.com/terraform/language/values/variables#exclude-values-from-state).
 - `token` (String, Sensitive) Bearer token for the service, with the `unbound:write` scope to make changes. Defaults to the `UNBOUND_TOKEN` environment variable. Required, here or there. To keep it out of saved plans, use the environment variable or an [ephemeral variable](https://developer.hashicorp.com/terraform/language/values/variables#exclude-values-from-state).

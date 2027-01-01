@@ -18,9 +18,11 @@ import (
 )
 
 const (
-	addressEnv       = "UNBOUND_ADDRESS"
-	tokenEnv         = "UNBOUND_TOKEN" //nolint:gosec // The variable's name, not a token.
-	caCertificateEnv = "UNBOUND_CA_CERTIFICATE"
+	addressEnv           = "UNBOUND_ADDRESS"
+	tokenEnv             = "UNBOUND_TOKEN" //nolint:gosec // The variable's name, not a token.
+	caCertificateEnv     = "UNBOUND_CA_CERTIFICATE"
+	clientCertificateEnv = "UNBOUND_CLIENT_CERTIFICATE"
+	clientKeyEnv         = "UNBOUND_CLIENT_KEY"
 )
 
 type unboundProvider struct {
@@ -28,9 +30,11 @@ type unboundProvider struct {
 }
 
 type providerModel struct {
-	Address       types.String `tfsdk:"address"`
-	Token         types.String `tfsdk:"token"`
-	CACertificate types.String `tfsdk:"ca_certificate"`
+	Address           types.String `tfsdk:"address"`
+	Token             types.String `tfsdk:"token"`
+	CACertificate     types.String `tfsdk:"ca_certificate"`
+	ClientCertificate types.String `tfsdk:"client_certificate"`
+	ClientKey         types.String `tfsdk:"client_key"`
 }
 
 // New returns a constructor for the provider, reporting the given version to Terraform.
@@ -69,6 +73,20 @@ func (p *unboundProvider) Schema(_ context.Context, _ provider.SchemaRequest, re
 					"` environment variable, and without either to the system's CAs.",
 				Optional: true,
 			},
+			"client_certificate": schema.StringAttribute{
+				MarkdownDescription: "Certificate to present to a service that requires one, in PEM format, followed " +
+					"by any intermediate certificates. It needs `client_key`. Defaults to the `" + clientCertificateEnv +
+					"` environment variable, and without either none is presented.",
+				Optional: true,
+			},
+			"client_key": schema.StringAttribute{
+				MarkdownDescription: "Private key of `client_certificate`, in PEM format and without a passphrase. " +
+					"Defaults to the `" + clientKeyEnv + "` environment variable. To keep it out of saved plans, " +
+					"use the environment variable or an " +
+					"[ephemeral variable](https://developer.hashicorp.com/terraform/language/values/variables#exclude-values-from-state).",
+				Optional:  true,
+				Sensitive: true,
+			},
 		},
 	}
 }
@@ -85,7 +103,13 @@ func (p *unboundProvider) Configure(ctx context.Context, req provider.ConfigureR
 	for _, setting := range []struct {
 		name  string
 		value types.String
-	}{{"address", config.Address}, {"token", config.Token}, {"ca_certificate", config.CACertificate}} {
+	}{
+		{"address", config.Address},
+		{"token", config.Token},
+		{"ca_certificate", config.CACertificate},
+		{"client_certificate", config.ClientCertificate},
+		{"client_key", config.ClientKey},
+	} {
 		if setting.value.IsUnknown() {
 			resp.Diagnostics.AddAttributeError(path.Root(setting.name), "Unknown connection setting",
 				"The provider can't connect with a value that is only known after apply. "+
@@ -109,7 +133,8 @@ func (p *unboundProvider) Configure(ctx context.Context, req provider.ConfigureR
 			"Set `token` or the "+tokenEnv+" environment variable.")
 	}
 
-	var opts []client.Option
+	opts, diags := clientCertificateOptions(config)
+	resp.Diagnostics.Append(diags...)
 
 	if ca := valueOrEnv(config.CACertificate, caCertificateEnv); ca != "" {
 		roots := x509.NewCertPool()
