@@ -72,6 +72,11 @@ resource "unbound_stub_zone" "test" {
 }
 
 func (s service) request(ctx context.Context, method, path string, body any) (*http.Response, error) {
+	return s.requestAPI(ctx, method, "/stub-zones"+path, body)
+}
+
+// requestAPI sends a request with a path relative to /api/v1.
+func (s service) requestAPI(ctx context.Context, method, path string, body any) (*http.Response, error) {
 	var encoded bytes.Buffer
 	if body != nil {
 		if err := json.NewEncoder(&encoded).Encode(body); err != nil {
@@ -79,7 +84,7 @@ func (s service) request(ctx context.Context, method, path string, body any) (*h
 		}
 	}
 
-	request, err := http.NewRequestWithContext(ctx, method, s.address+"/api/v1/stub-zones"+path, &encoded)
+	request, err := http.NewRequestWithContext(ctx, method, s.address+"/api/v1"+path, &encoded)
 	if err != nil {
 		return nil, err
 	}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,8 +21,9 @@ type Server struct {
 
 	failChanges atomic.Bool
 
-	mu        sync.Mutex
-	stubZones map[string][]string
+	mu                 sync.Mutex
+	stubZones          map[string][]string
+	accessControlRules map[netip.Prefix]string
 }
 
 // Start runs a server until the test ends.
@@ -29,10 +31,14 @@ func Start(t testing.TB) *Server {
 	t.Helper()
 
 	ca, certificate := NewCA(t)
-	s := &Server{CA: ca, Token: "test-token-" + rand.Text(), stubZones: map[string][]string{}}
+	s := &Server{
+		CA: ca, Token: "test-token-" + rand.Text(),
+		stubZones: map[string][]string{}, accessControlRules: map[netip.Prefix]string{},
+	}
 
 	mux := http.NewServeMux()
 	s.handleStubZones(mux)
+	s.handleAccessControlRules(mux)
 
 	server := httptest.NewUnstartedServer(Conform(t, s.authenticate(mux)))
 	server.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
