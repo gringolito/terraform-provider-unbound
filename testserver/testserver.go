@@ -22,6 +22,7 @@ type Server struct {
 
 	failChanges atomic.Bool
 	rejection   atomic.Pointer[[]string]
+	loseAnswers atomic.Bool
 
 	mu                sync.Mutex
 	stubZones         map[string][]string
@@ -72,8 +73,18 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			return
 		}
 
+		if r.Method != http.MethodGet && s.loseAnswers.Load() {
+			next.ServeHTTP(httptest.NewRecorder(), r)
+			panic(http.ErrAbortHandler)
+		}
+
 		next.ServeHTTP(w, r)
 	})
+}
+
+// LoseAnswers makes the server make each change and drop the connection without answering.
+func (s *Server) LoseAnswers(lose bool) {
+	s.loseAnswers.Store(lose)
 }
 
 func (s *Server) refusal(method string, readOnly bool) (problem, bool) {

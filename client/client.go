@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"time"
@@ -34,7 +36,12 @@ const (
 	codeChangeRejected = "change_rejected"
 	codeInternalError  = "internal_error"
 
-	requestTimeout = time.Minute
+	readTimeout = time.Minute
+	// The service ends a request that changes something after 4.5 minutes, so its answer arrives first.
+	changeTimeout = 5 * time.Minute
+	// Together these are how long an unreachable service takes to fail.
+	dialTimeout      = 10 * time.Second
+	handshakeTimeout = 20 * time.Second
 )
 
 // Error is a request that the service answered with a failure. Its message has everything the
@@ -140,6 +147,7 @@ type Client struct {
 	base  *url.URL
 	token string
 	roots *x509.CertPool
+	dial  func(ctx context.Context, network, address string) (net.Conn, error)
 	http  *http.Client
 }
 
@@ -148,6 +156,11 @@ type Option func(*Client)
 // WithRootCAs trusts these CAs in place of the system's.
 func WithRootCAs(roots *x509.CertPool) Option {
 	return func(c *Client) { c.roots = roots }
+}
+
+// WithDialContext opens connections with dial in place of the network's dialer.
+func WithDialContext(dial func(ctx context.Context, network, address string) (net.Conn, error)) Option {
+	return func(c *Client) { c.dial = dial }
 }
 
 // New returns a client for the service at address. It doesn't connect to it. Its errors never quote
@@ -163,17 +176,23 @@ func New(address, token string, opts ...Option) (*Client, error) {
 		return nil, ErrInvalidToken
 	}
 
-	c := &Client{base: parsed.JoinPath("api/v1"), token: token}
+	c := &Client{base: parsed.JoinPath("api/v1"), token: token, dial: (&net.Dialer{}).DialContext}
 	for _, opt := range opts {
 		opt(c)
 	}
 
 	c.http = &http.Client{
-		Timeout: requestTimeout,
 		Transport: &http.Transport{
-			Proxy:             http.ProxyFromEnvironment,
-			ForceAttemptHTTP2: true,
-			TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: c.roots},
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+				ctx, cancel := context.WithTimeout(ctx, dialTimeout)
+				defer cancel()
+
+				return c.dial(ctx, network, address)
+			},
+			TLSHandshakeTimeout: handshakeTimeout,
+			ForceAttemptHTTP2:   true,
+			TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: c.roots},
 		},
 		// The API doesn't redirect, and following one could send the token somewhere else.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -211,7 +230,20 @@ func (c *Client) do(ctx context.Context, method string, want int, in, out any, s
 		body = bytes.NewReader(encoded)
 	}
 
-	request, err := http.NewRequestWithContext(ctx, method, target.String(), body)
+	timeout := readTimeout
+	if method != http.MethodGet {
+		timeout = changeTimeout
+	}
+
+	timed, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	sent := false
+	traced := httptrace.WithClientTrace(timed, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { sent = true },
+	})
+
+	request, err := http.NewRequestWithContext(traced, method, target.String(), body)
 	if err != nil {
 		return err
 	}
@@ -224,6 +256,10 @@ func (c *Client) do(ctx context.Context, method string, want int, in, out any, s
 
 	response, err := c.http.Do(request)
 	if err != nil {
+		if sent {
+			return unanswered(method, err)
+		}
+
 		return err
 	}
 
@@ -246,8 +282,24 @@ func (c *Client) do(ctx context.Context, method string, want int, in, out any, s
 	}
 
 	if err := json.NewDecoder(response.Body).Decode(out); err != nil {
-		return fmt.Errorf("decode response: %w", err)
+		return unanswered(method, fmt.Errorf("decode response: %w", err))
 	}
 
 	return nil
+}
+
+// unanswered adds what the caller can't know about a request whose answer didn't arrive.
+func unanswered(method string, err error) error {
+	if method == http.MethodGet {
+		return err
+	}
+
+	advice := "No complete answer came back, so the change may still have been made. " +
+		"The next plan shows the real state."
+	// A plan doesn't look for entries that aren't in the state.
+	if method == http.MethodPost {
+		advice += "\nIf the entry was created, import it: Terraform doesn't have it in its state."
+	}
+
+	return fmt.Errorf("%w\n%s", err, advice)
 }

@@ -36,6 +36,7 @@ type service struct {
 	failChanges     func(bool)
 	rejectChanges   func([]string)
 	declareStubZone func(name, file string)
+	loseAnswers     func(bool)
 }
 
 func newService(t *testing.T) service {
@@ -52,7 +53,7 @@ func newService(t *testing.T) service {
 		address: server.URL, ca: server.CA, token: server.Token,
 		http: &http.Client{Transport: transport}, readOnlyToken: server.ReadOnlyToken,
 		failChanges: server.FailChanges, rejectChanges: server.RejectChanges,
-		declareStubZone: server.DeclareStubZone,
+		declareStubZone: server.DeclareStubZone, loseAnswers: server.LoseAnswers,
 	}
 }
 
