@@ -39,7 +39,8 @@ const (
 	readTimeout = time.Minute
 	// The service ends a request that changes something after 4.5 minutes, so its answer arrives first.
 	changeTimeout = 5 * time.Minute
-	// Together these are how long an unreachable service takes to fail.
+	// Together these are how long an unreachable service takes to fail. Behind a proxy that doesn't
+	// answer CONNECT, net/http's own limit of one minute applies.
 	dialTimeout      = 10 * time.Second
 	handshakeTimeout = 20 * time.Second
 )
@@ -158,11 +159,6 @@ func WithRootCAs(roots *x509.CertPool) Option {
 	return func(c *Client) { c.roots = roots }
 }
 
-// WithDialContext opens connections with dial in place of the network's dialer.
-func WithDialContext(dial func(ctx context.Context, network, address string) (net.Conn, error)) Option {
-	return func(c *Client) { c.dial = dial }
-}
-
 // New returns a client for the service at address. It doesn't connect to it. Its errors never quote
 // the address or the token, which may be secret.
 func New(address, token string, opts ...Option) (*Client, error) {
@@ -240,6 +236,8 @@ func (c *Client) do(ctx context.Context, method string, want int, in, out any, s
 
 	sent := false
 	traced := httptrace.WithClientTrace(timed, &httptrace.ClientTrace{
+		// A connection that was dead before anything was written is replaced, which starts over.
+		GetConn: func(string) { sent = false },
 		GotConn: func(httptrace.GotConnInfo) { sent = true },
 	})
 
@@ -294,12 +292,11 @@ func unanswered(method string, err error) error {
 		return err
 	}
 
-	advice := "No complete answer came back, so the change may still have been made. " +
-		"The next plan shows the real state."
-	// A plan doesn't look for entries that aren't in the state.
+	advice := "The next plan shows the real state."
+	// A plan doesn't look for entries that aren't in the state, so it shows a created one as new.
 	if method == http.MethodPost {
-		advice += "\nIf the entry was created, import it: Terraform doesn't have it in its state."
+		advice = "If the entry was created, import it: the next plan still shows it as new."
 	}
 
-	return fmt.Errorf("%w\n%s", err, advice)
+	return fmt.Errorf("%w\nNo complete answer came back, so the change may still have been made. %s", err, advice)
 }

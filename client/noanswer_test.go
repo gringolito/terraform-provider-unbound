@@ -20,7 +20,8 @@ import (
 )
 
 const (
-	mayBeMade = "may still have been made. The next plan shows the real state."
+	mayBeMade = "may still have been made."
+	nextPlan  = "The next plan shows the real state."
 	importIt  = "If the entry was created, import it"
 )
 
@@ -112,6 +113,7 @@ func TestLostAnswer(t *testing.T) {
 				err := requests[test.request](t.Context(), startInMemory(t, test.handler, nil))
 				require.Error(t, err)
 				assert.Equal(t, test.changes, contains(err, mayBeMade), err)
+				assert.Equal(t, test.changes && !test.creates, contains(err, nextPlan), err)
 				assert.Equal(t, test.creates, contains(err, importIt), err)
 			})
 		})
