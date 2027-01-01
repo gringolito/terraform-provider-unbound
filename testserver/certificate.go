@@ -19,15 +19,7 @@ import (
 func NewCA(t testing.TB) (caPEM string, server tls.Certificate) {
 	t.Helper()
 
-	ca := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "testserver CA"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(24 * time.Hour),
-		IsCA:                  true,
-		KeyUsage:              x509.KeyUsageCertSign,
-		BasicConstraintsValid: true,
-	}
+	ca, caKey, caDER := newCA(t, "testserver CA")
 	leaf := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
 		Subject:      pkix.Name{CommonName: "testserver"},
@@ -37,7 +29,6 @@ func NewCA(t testing.TB) (caPEM string, server tls.Certificate) {
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 
-	caKey, caDER := sign(t, ca, ca, nil)
 	leafKey, leafDER := sign(t, leaf, ca, caKey)
 
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})),
@@ -49,15 +40,8 @@ func NewCA(t testing.TB) (caPEM string, server tls.Certificate) {
 func NewClientCertificate(t testing.TB) (caPEM, certificatePEM, keyPEM string) {
 	t.Helper()
 
-	ca := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "testserver client CA"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(24 * time.Hour),
-		IsCA:                  true,
-		KeyUsage:              x509.KeyUsageCertSign,
-		BasicConstraintsValid: true,
-	}
+	// A name of its own, so that a server that names its CA doesn't match another one's certificate.
+	ca, caKey, caDER := newCA(t, "testserver client CA "+rand.Text())
 	leaf := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
 		Subject:      pkix.Name{CommonName: "testclient"},
@@ -66,7 +50,6 @@ func NewClientCertificate(t testing.TB) (caPEM, certificatePEM, keyPEM string) {
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
 
-	caKey, caDER := sign(t, ca, ca, nil)
 	leafKey, leafDER := sign(t, leaf, ca, caKey)
 
 	key, err := x509.MarshalPKCS8PrivateKey(leafKey)
@@ -79,6 +62,23 @@ func NewClientCertificate(t testing.TB) (caPEM, certificatePEM, keyPEM string) {
 	}
 
 	return encode("CERTIFICATE", caDER), encode("CERTIFICATE", leafDER), encode("PRIVATE KEY", key)
+}
+
+func newCA(t testing.TB, name string) (*x509.Certificate, *ecdsa.PrivateKey, []byte) {
+	t.Helper()
+
+	ca := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: name},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+	}
+	key, der := sign(t, ca, ca, nil)
+
+	return ca, key, der
 }
 
 // sign creates a key for template and signs its certificate with parentKey, or with the new key when

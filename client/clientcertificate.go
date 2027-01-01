@@ -16,7 +16,7 @@ var (
 	ErrClientCertificateRefused  = errors.New("the service refused the client certificate")
 )
 
-const probeTimeout = 5 * time.Second
+const probeTimeout = 2 * time.Second
 
 // The TLS alerts a server answers a missing or untrusted client certificate with.
 var certificateAlerts = []tls.AlertError{
@@ -36,10 +36,10 @@ func WithClientCertificate(certificate tls.Certificate) Option {
 	return func(c *Client) { c.certificate = certificate }
 }
 
-// WithClientCertificateAdvice adds, to the error about a missing or refused client certificate, how
+// WithClientCertificateAdvice ends the error about a missing or refused client certificate with how
 // the caller's user sets one.
 func WithClientCertificateAdvice(advice string) Option {
-	return func(c *Client) { c.advice = ". " + advice }
+	return func(c *Client) { c.advice = advice }
 }
 
 // presentCertificate sends the certificate even when the server names other CAs, so that the server
@@ -71,7 +71,11 @@ func (c *Client) explain(ctx context.Context, err error) error {
 		reason = ErrClientCertificateRequired
 	}
 
-	return fmt.Errorf("%w%s: %w", reason, c.advice, cause)
+	if c.advice == "" {
+		return fmt.Errorf("%w: %w", reason, cause)
+	}
+
+	return fmt.Errorf("%w: %w. %s", reason, cause, c.advice)
 }
 
 // probe connects and returns the first thing the service says. It ignores proxies, so behind one the
@@ -92,6 +96,11 @@ func (c *Client) probe(ctx context.Context) error {
 	}
 
 	defer func() { _ = conn.Close() }()
+
+	// TLS 1.2 refuses during the handshake, so there is nothing more to hear.
+	if conn.(*tls.Conn).ConnectionState().Version < tls.VersionTLS13 { //nolint:forcetypeassert // A tls.Dialer's.
+		return nil
+	}
 
 	deadline, _ := ctx.Deadline()
 	if err := conn.SetReadDeadline(deadline); err != nil {

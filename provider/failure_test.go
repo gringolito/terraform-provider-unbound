@@ -112,20 +112,26 @@ resource "unbound_stub_zone" "test" {
 func TestAccProviderUnknownSetting(t *testing.T) {
 	t.Parallel()
 
-	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: providerFactories,
-		Steps: []resource.TestStep{{
-			Config: `
-resource "terraform_data" "token" {
+	for _, setting := range []string{"token", "client_certificate", "client_key"} {
+		t.Run(setting, func(t *testing.T) {
+			t.Parallel()
+
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: providerFactories,
+				Steps: []resource.TestStep{{
+					Config: `
+resource "terraform_data" "setting" {
   input = "later"
 }
 
 provider "unbound" {
   address = "https://resolver.example.com:8443"
-  token   = terraform_data.token.output
+  ` + setting + ` = terraform_data.setting.output
 }
 ` + stubZoneConfig("unknown.example", "192.0.2.53"),
-			ExpectError: regexp.MustCompile(`Unknown connection setting`),
-		}},
-	})
+					ExpectError: regexp.MustCompile(`Unknown\s+connection\s+setting`),
+				}},
+			})
+		})
+	}
 }

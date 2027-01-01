@@ -43,15 +43,16 @@ func TestClientCertificate(t *testing.T) {
 			_, otherCert, otherKey := testserver.NewClientCertificate(t)
 
 			tests := []struct {
-				name string
-				opts []client.Option
-				want error
+				name  string
+				opts  []client.Option
+				want  error
+				cause string
 			}{
 				{name: "trusted", opts: []client.Option{clientCertificate(t, server.ClientCertificate, server.ClientKey)}},
 				{name: "none", want: client.ErrClientCertificateRequired},
 				{
 					name: "from another CA", opts: []client.Option{clientCertificate(t, otherCert, otherKey)},
-					want: client.ErrClientCertificateRefused,
+					want: client.ErrClientCertificateRefused, cause: "unknown certificate authority",
 				},
 			}
 
@@ -78,12 +79,35 @@ func TestClientCertificate(t *testing.T) {
 						}
 
 						require.ErrorIs(t, err, test.want)
+						require.ErrorContains(t, err, test.cause)
 						require.ErrorContains(t, err, advice)
 					}
 				})
 			}
 		})
 	}
+}
+
+// A handshake that fails before the server asks for a certificate draws the same alert as a missing
+// one in TLS 1.2.
+func TestHandshakeFailureBeforeClientCertificate(t *testing.T) {
+	t.Parallel()
+
+	ca, certificate := testserver.NewCA(t)
+	server := httptest.NewUnstartedServer(http.NotFoundHandler())
+	server.TLS = &tls.Config{ //nolint:gosec // The version under test.
+		Certificates: []tls.Certificate{certificate}, ClientAuth: tls.RequireAnyClientCert,
+		MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12,
+		// No cipher suite for an ECDSA certificate.
+		CipherSuites: []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
+	}
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	server.StartTLS()
+	t.Cleanup(server.Close)
+
+	_, err := newClient(t, server.URL, ca, "token").FindStubZone(t.Context(), "corp.example")
+	require.ErrorContains(t, err, "handshake failure")
+	assert.NotErrorIs(t, err, client.ErrClientCertificateRequired)
 }
 
 func TestFailureUnrelatedToClientCertificate(t *testing.T) {
