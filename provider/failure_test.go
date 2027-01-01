@@ -8,16 +8,36 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 )
 
+func TestAccStubZoneWrongToken(t *testing.T) {
+	t.Parallel()
+
+	server := newService(t)
+	config := server.config(stubZoneConfig("token.example", "192.0.2.53"))
+	wrongToken := server
+	wrongToken.token = "wrong-token"
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: providerFactories,
+		CheckDestroy:             server.hasStubZone(t, "token.example"),
+		Steps: []resource.TestStep{
+			{Config: config, Check: server.hasStubZone(t, "token.example", "192.0.2.53")},
+			{
+				Config:      wrongToken.config(stubZoneConfig("token.example", "192.0.2.53")),
+				ExpectError: regexp.MustCompile(`Stub zone token\.example not read`),
+			},
+			{Config: config, ConfigPlanChecks: expect(plancheck.ResourceActionNoop)},
+		},
+	})
+}
+
 // A failed request must leave the state saying what the server has.
 func TestAccStubZoneServiceFailures(t *testing.T) {
 	t.Parallel()
 
-	server := newService(t)
+	server := newTestServer(t)
 	config := func(address string) string {
 		return server.config(stubZoneConfig("failure.example", address))
 	}
-	wrongToken := server
-	wrongToken.token = "wrong-token"
 	unchanged := server.hasStubZone(t, "failure.example", "192.0.2.53")
 
 	resource.Test(t, resource.TestCase{
@@ -25,11 +45,6 @@ func TestAccStubZoneServiceFailures(t *testing.T) {
 		CheckDestroy:             server.hasStubZone(t, "failure.example"),
 		Steps: []resource.TestStep{
 			{Config: config("192.0.2.53"), Check: unchanged},
-			{
-				Config:      wrongToken.config(stubZoneConfig("failure.example", "192.0.2.53")),
-				ExpectError: regexp.MustCompile(`Stub zone failure\.example not read`),
-			},
-			{Config: config("192.0.2.53"), ConfigPlanChecks: expect(plancheck.ResourceActionNoop)},
 			{
 				PreConfig:   func() { server.failChanges(true) },
 				Config:      config("192.0.2.54"),

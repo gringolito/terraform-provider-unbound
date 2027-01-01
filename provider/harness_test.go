@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
@@ -31,24 +33,56 @@ type service struct {
 	token   string
 	http    *http.Client
 
-	// failChanges only works with the test server.
 	failChanges func(bool)
 }
 
 func newService(t *testing.T) service {
 	t.Helper()
 
+	image := os.Getenv(resolverImage)
+	if image == "" {
+		return startTestServer(t)
+	}
+
+	for resource := range notOnRealService {
+		if strings.HasPrefix(t.Name(), testPrefix(resource)) {
+			t.Skipf("only against the test server: the real service doesn't support %s yet", resource)
+		}
+	}
+
+	return startResolver(t, image)
+}
+
+func newTestServer(t *testing.T) service {
+	t.Helper()
+
+	if os.Getenv(resolverImage) != "" {
+		t.Skip("only against the test server: uses controls that the real service doesn't have")
+	}
+
+	return startTestServer(t)
+}
+
+func startTestServer(t *testing.T) service {
+	t.Helper()
+
 	server := testserver.Start(t)
+	s := newClient(t, server.URL, server.CA, server.Token)
+	s.failChanges = server.FailChanges
+
+	return s
+}
+
+func newClient(t *testing.T, address, ca, token string) service {
+	t.Helper()
+
 	roots := x509.NewCertPool()
-	roots.AppendCertsFromPEM([]byte(server.CA))
+	roots.AppendCertsFromPEM([]byte(ca))
 
 	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
 	t.Cleanup(transport.CloseIdleConnections)
 
-	return service{
-		address: server.URL, ca: server.CA, token: server.Token,
-		http: &http.Client{Transport: transport}, failChanges: server.FailChanges,
-	}
+	return service{address: address, ca: ca, token: token, http: &http.Client{Transport: transport}}
 }
 
 func (s service) config(resources string) string {
@@ -72,6 +106,10 @@ resource "unbound_stub_zone" "test" {
 }
 
 func (s service) request(ctx context.Context, method, path string, body any) (*http.Response, error) {
+	return s.requestAPI(ctx, method, "/stub-zones"+path, body)
+}
+
+func (s service) requestAPI(ctx context.Context, method, path string, body any) (*http.Response, error) {
 	var encoded bytes.Buffer
 	if body != nil {
 		if err := json.NewEncoder(&encoded).Encode(body); err != nil {
@@ -79,7 +117,7 @@ func (s service) request(ctx context.Context, method, path string, body any) (*h
 		}
 	}
 
-	request, err := http.NewRequestWithContext(ctx, method, s.address+"/api/v1/stub-zones"+path, &encoded)
+	request, err := http.NewRequestWithContext(ctx, method, s.address+"/api/v1"+path, &encoded)
 	if err != nil {
 		return nil, err
 	}
