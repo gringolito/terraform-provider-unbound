@@ -20,5 +20,5 @@ provider "unbound" {
 
   # Only for a service that requires a client certificate. The key comes from the
   # UNBOUND_CLIENT_KEY environment variable, which keeps it out of saved plans.
-  client_certificate = file("${path.module}/client.pem")
+  # client_certificate = file("${path.module}/client.pem")
 }
