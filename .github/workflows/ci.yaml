@@ -28,6 +28,7 @@ jobs:
           install-only: true
       - run: make build
       - run: make lint
+      - run: make check-openapi
 
   docs:
     name: Documentation
